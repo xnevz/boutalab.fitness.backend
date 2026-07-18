@@ -179,4 +179,44 @@ export async function getLogsHandler(req: Request, res: Response) {
     });
 }
 
+export function getSettingsHandler(req: Request, res: Response) {
+    db.all<{ key: string; value: string }>("SELECT * FROM settings", (err, rows) => {
+        if (err) {
+            res.status(500).json({ error: err.message });
+            return;
+        }
+        const settings: Record<string, string> = {};
+        for (const row of rows) {
+            settings[row.key] = row.value;
+        }
+        res.json(settings);
+    });
+}
+
+export function updateSettingsHandler(req: Request, res: Response) {
+    const { key, value } = req.body as { key: string; value: string };
+    if (!key || value === undefined) {
+        res.status(400).json({ error: "key and value are required" });
+        return;
+    }
+
+    db.get<{ value: string }>("SELECT value FROM settings WHERE key = ?", [key], (err, row) => {
+        const oldValue = row ? row.value : null;
+
+        db.run(
+            `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            [key, value],
+            (updateErr) => {
+                if (updateErr) {
+                    res.status(500).json({ error: updateErr.message });
+                    return;
+                }
+
+                log(`Setting ${key} updated from '${oldValue}' to '${value}'`);
+                res.json({ message: "success" });
+            }
+        );
+    });
+}
+
 export { alterAthleteHandler, createAthleteHandler, deleteAthleteHandler, getAthletesHandler };

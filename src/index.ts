@@ -1,6 +1,6 @@
 
 import express from 'express';
-import { alterAthleteHandler, createAthleteHandler, deleteAthleteHandler, getAthletesHandler, getLogsHandler } from './athletes';
+import { alterAthleteHandler, createAthleteHandler, deleteAthleteHandler, getAthletesHandler, getLogsHandler, getSettingsHandler, updateSettingsHandler } from './athletes';
 import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
@@ -27,6 +27,8 @@ async function start() {
     app.patch('/athletes', alterAthleteHandler);
     app.delete('/athletes/:id', deleteAthleteHandler);
     app.get('/logs', getLogsHandler);
+    app.get('/settings', getSettingsHandler);
+    app.patch('/settings', updateSettingsHandler);
 
     // serve avatars
     app.use('/avatars', express.static(avatarsDir));
