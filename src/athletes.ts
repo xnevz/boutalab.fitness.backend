@@ -1,8 +1,55 @@
 import { Request, Response } from "express";
 import db, { Athlete, log } from "./db";
+import fs from "fs";
+import path from "path";
+
+// Helper to save base64 avatar to file
+function saveAvatar(avatarBase64: string, athleteName: string): string {
+    if (!avatarBase64 || !avatarBase64.startsWith("data:image/")) {
+        return avatarBase64;
+    }
+
+    try {
+        const matches = avatarBase64.match(/^data:([A-Za-z-+\/]+);base64,(.+)$/);
+        if (!matches || matches.length !== 3) {
+            return avatarBase64;
+        }
+
+        const dataBuffer = Buffer.from(matches[2], 'base64');
+        const fileExt = matches[1].split('/')[1] || 'jpg';
+        const cleanName = athleteName.replace(/[^a-zA-Z0-9]/g, '_');
+        const filename = `avatar_${cleanName}_${Date.now()}.${fileExt}`;
+        const avatarsDir = path.resolve(__dirname, '..', 'avatars');
+
+        if (!fs.existsSync(avatarsDir)) {
+            fs.mkdirSync(avatarsDir, { recursive: true });
+        }
+
+        fs.writeFileSync(path.join(avatarsDir, filename), dataBuffer);
+        return `/avatars/${filename}`;
+    } catch (e) {
+        console.error("Error saving avatar:", e);
+        return avatarBase64;
+    }
+}
+
+// Helper to delete old avatar file from disk
+function deleteOldAvatar(avatarPath?: string) {
+    if (!avatarPath || !avatarPath.startsWith("/avatars/")) {
+        return;
+    }
+    try {
+        const filename = avatarPath.replace("/avatars/", "");
+        const filepath = path.resolve(__dirname, '..', 'avatars', filename);
+        if (fs.existsSync(filepath)) {
+            fs.unlinkSync(filepath);
+        }
+    } catch (e) {
+        console.error("Error deleting old avatar:", e);
+    }
+}
 
 function getAthletesHandler(req: Request, res: Response) {
-    // get all athletes from sqlite3 db
     db.all<Athlete>("SELECT * FROM athletes", (err, rows) => {
         if (err) {
             res.status(500).json({ error: err.message });
@@ -14,18 +61,26 @@ function getAthletesHandler(req: Request, res: Response) {
 
 function createAthleteHandler(req: Request, res: Response) {
     let { name, lastPaymentDate, note, phone, avatar, daysPaid } = req.body as Athlete;
-    // check name exists
     if (!name) {
         res.status(400).json({ error: "name is required" });
         return;
     }
 
+    const savedAvatar = avatar ? saveAvatar(avatar, name) : undefined;
+
     db.run(
         `INSERT INTO athletes (name, lastPaymentDate, note, phone, avatar, daysPaid) VALUES (?, ?, ?, ?, ?, ?)`,
-        [name, lastPaymentDate, note, phone, avatar, daysPaid],
+        [name, lastPaymentDate, note, phone, savedAvatar, daysPaid],
         (err) => {
             if (err) {
-                res.status(500).json({ error: err.message });
+                if (savedAvatar) {
+                    deleteOldAvatar(savedAvatar);
+                }
+                if (err.message.includes("UNIQUE constraint failed")) {
+                    res.status(409).json({ error: "هذا الإسم مسجل بالفعل" });
+                } else {
+                    res.status(500).json({ error: err.message });
+                }
                 log(`Error creating athlete: ${err.message}`);
                 return;
             }
@@ -34,16 +89,11 @@ function createAthleteHandler(req: Request, res: Response) {
             res.json({ message: "success" });
         }
     );
-
-
-
-
 }
 
 function deleteAthleteHandler(req: Request, res: Response) {
     const { id } = req.params;
 
-    // get the athlete before deleting
     db.get<Athlete>("SELECT * FROM athletes WHERE id = ?", [id], (err, row) => {
         if (err) {
             res.status(500).json({ error: err.message });
@@ -55,23 +105,26 @@ function deleteAthleteHandler(req: Request, res: Response) {
         }
 
         log(`Deleting athlete with id: ${id}, name: ${row.name}, lastPaymentDate: ${row.lastPaymentDate}, note: ${row.note}, phone: ${row.phone}, daysPaid: ${row.daysPaid}`);
-    });
+        
+        db.run(`DELETE FROM athletes WHERE id = ?`, [id], (err) => {
+            if (err) {
+                res.status(500).json({ error: err.message });
+                return;
+            }
 
-    db.run(`DELETE FROM athletes WHERE id = ?`, [id], (err) => {
-        if (err) {
-            res.status(500).json({ error: err.message });
-            return;
-        }
+            if (row.avatar) {
+                deleteOldAvatar(row.avatar);
+            }
 
-        log(`Deleted athlete with id: ${id}`);
-        res.json({ message: "success" });
+            log(`Deleted athlete with id: ${id}`);
+            res.json({ message: "success" });
+        });
     });
 }
 
 function alterAthleteHandler(req: Request, res: Response) {
     const { id, name, lastPaymentDate, note, phone, avatar, daysPaid } = req.body as Athlete;
 
-    // get athlete before deleting
     db.get<Athlete>("SELECT * FROM athletes WHERE id = ?", [id], (err, row) => {
         if (err) {
             res.status(500).json({ error: err.message });
@@ -83,25 +136,38 @@ function alterAthleteHandler(req: Request, res: Response) {
         }
 
         log(`Altering athlete with id: ${id}, name: ${row.name}, lastPaymentDate: ${row.lastPaymentDate}, note: ${row.note}, phone: ${row.phone}, daysPaid: ${row.daysPaid}`);
-    }
-    );
 
-
-    db.run(
-        `UPDATE athletes SET lastPaymentDate = ?, note = ?, phone = ?, avatar = ?, name = ?, daysPaid = ? WHERE id = ?`,
-        [lastPaymentDate, note, phone, avatar, name, daysPaid, id],
-        (err) => {
-            if (err) {
-                res.status(500).json({ error: err.message });
-                return;
-            }
-
-            log(`Altered athlete with id: ${id}, name: ${name}, lastPaymentDate: ${lastPaymentDate}, note: ${note}, phone: ${phone}, daysPaid: ${daysPaid}`);
-            res.json({ message: "success" });
+        let newAvatar = avatar;
+        if (avatar && avatar !== row.avatar) {
+            newAvatar = saveAvatar(avatar, name);
         }
-    );
-}
 
+        db.run(
+            `UPDATE athletes SET lastPaymentDate = ?, note = ?, phone = ?, avatar = ?, name = ?, daysPaid = ? WHERE id = ?`,
+            [lastPaymentDate, note, phone, newAvatar, name, daysPaid, id],
+            (err) => {
+                if (err) {
+                    if (newAvatar && newAvatar !== row.avatar) {
+                        deleteOldAvatar(newAvatar);
+                    }
+                    if (err.message.includes("UNIQUE constraint failed")) {
+                        res.status(409).json({ error: "هذا الإسم مسجل بالفعل" });
+                    } else {
+                        res.status(500).json({ error: err.message });
+                    }
+                    return;
+                }
+
+                if (newAvatar !== row.avatar) {
+                    deleteOldAvatar(row.avatar);
+                }
+
+                log(`Altered athlete with id: ${id}, name: ${name}, lastPaymentDate: ${lastPaymentDate}, note: ${note}, phone: ${phone}, daysPaid: ${daysPaid}`);
+                res.json({ message: "success" });
+            }
+        );
+    });
+}
 
 export async function getLogsHandler(req: Request, res: Response) {
     db.all("SELECT * FROM logs", (err, rows) => {

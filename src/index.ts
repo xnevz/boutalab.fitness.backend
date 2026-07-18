@@ -2,8 +2,15 @@
 import express from 'express';
 import { alterAthleteHandler, createAthleteHandler, deleteAthleteHandler, getAthletesHandler, getLogsHandler } from './athletes';
 import cors from 'cors';
+import fs from 'fs';
+import path from 'path';
 
 async function start() {
+
+    const avatarsDir = path.resolve(__dirname, '..', 'avatars');
+    if (!fs.existsSync(avatarsDir)) {
+        fs.mkdirSync(avatarsDir, { recursive: true });
+    }
 
     const app = express();
     app.use(express.json({ limit: '50mb' }));
@@ -22,7 +29,7 @@ async function start() {
     app.get('/logs', getLogsHandler);
 
     // serve avatars
-    app.use('/avatars', express.static('avatars'));
+    app.use('/avatars', express.static(avatarsDir));
 
     // serve static react in /app
     app.use('/app', express.static('app'));
